@@ -304,7 +304,7 @@ fi
 # findet den Namen nur ohne fuehrenden Leerraum und sieht nicht, in welchem
 # Abschnitt er steht. parse_ini_file, mit dem das Plugin liest, wirft
 # Leerraum weg - "CLIENT_ID= " ist dort der leere Wert, und die Meldung
-# "es ist nichts weiter zu tun" waere falsch gewesen (CLAUDE.md, 6).
+# "es ist nichts weiter zu tun" waere falsch gewesen (Hausregeln, 6).
 # Gebraucht werden BEIDE Werte: ohne Secret kommt keine Anmeldung zustande
 # (bin/gardenaMain.php:218, webfrontend/html/index.php:123).
 # Gemessen am 17.09.2026 in WSL (messe_runde2.sh Q1c bis Q1f, Q1h).

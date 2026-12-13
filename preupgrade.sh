@@ -202,7 +202,7 @@ if [ -d "$BASE/config/plugins/$PFOLDER" ]; then
     # bekommt dieselben engen Rechte: 0600 (1.2.11, I5/C8).
     chmod 0600 "$NEU/config/gardena.cfg" "$NEU/config/gardena_token.json" \
                "$NEU/config/gardena_status.json" "$NEU/config/devices_cache.json" 2>/dev/null
-    # Die Wirkung pruefen, nicht den Rueckgabewert allein (CLAUDE.md, 2):
+    # Die Wirkung pruefen, nicht den Rueckgabewert allein (Hausregeln, 2):
     # jede Datei der Konfiguration byteweise in der neuen Sicherung.
     ABWEICHEND=$( { cd "$BASE/config/plugins/$PFOLDER" && find . -type f | while IFS= read -r f; do
                       cmp -s "$f" "$NEU/config/$f" || printf '%s ' "${f#./}"
