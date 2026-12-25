@@ -11,6 +11,9 @@
  * ueberschreiben - deshalb tragen hier ALLE Variablen ein g-Praefix.
  */
 
+require_once __DIR__ . '/eingaben.php';
+eingaben_pruefen(array('ausgenommen' => 1, 'tts_ziel_art' => 1, 'tts_ziel_ein' => 1, 'tts_ziel_laut' => 1,
+    'tts_ziel_loeschen' => 1, 'tts_ziel_sprache' => 1, 'tts_ziel_wo' => 1));
 error_reporting(E_ALL & ~E_DEPRECATED & ~E_NOTICE);
 ini_set('display_errors', '0');
 
@@ -705,6 +708,9 @@ function gardena_selbstpruefung($cfg, $cfgdatei, $cachedatei, $cache, $bindir, $
     /* ---- Sprachausgabe (1.2.15, Nr. 36 b) ---- */
     foreach (gardena_ansage_pruefzeilen($cfg, $netz) as $ga_z) { $z[] = $ga_z; }
 
+    list($sb_ok, $sb_satz) = schaubild_pruefzeile(gardena_schaubild_linie());
+    $z[] = gardena_pruefzeile($sb_ok ? 1 : -1, gardena_t('SCHAUBILD.PRUEFUNG'), $sb_satz);
+
     /* ---- Ist jede benutzte CSS-Klasse auch definiert? ----
      * Die Klasse sm-warnung stand seit jeher im HTML und in keiner Regel des
      * Stilblocks - der Warnhinweis an der Sicherungsdatei war dadurch
@@ -843,7 +849,7 @@ function gardena_selbstpruefung($cfg, $cfgdatei, $cachedatei, $cache, $bindir, $
  * Positivliste. Fehlt der Name hier, springt die Seite nach jedem Absenden
  * zurueck auf Einstellungen.
  * ================================================================== */
-$g_muster = '/^tab-(settings|mqtt|devices|loxone|test|log)$/';
+$g_muster = '/^tab-(settings|schaubild|mqtt|devices|loxone|test|log)\z/';
 $g_tab = preg_match($g_muster, (string) (isset($_POST['activetab']) ? $_POST['activetab'] : ''))
     ? (string) $_POST['activetab'] : 'tab-settings';
 // Die Reiter sind echte Verweise. Wer sie anklickt oder ein Lesezeichen
@@ -993,6 +999,13 @@ function gardena_meldung_lesen()
     return $m;
 }
 
+/* Schaubild (schaubild.php, schaubild_linie.php), vor der Einmalmeldung. */
+$g_sb = require __DIR__ . '/schaubild_linie.php';
+$g_sb_felder = function ($merkmal) {
+    return '<input data-role="none" type="hidden" name="formtoken" value="' . gardena_e($merkmal) . '"><input data-role="none" type="hidden" name="activetab" value="tab-schaubild">';
+};
+if (!$gpost) { schaubild_abruf($g_sb, $g_sb_felder(gardena_formtoken(gardena_cfg_read($gconfigfile)))); }
+
 if (!$gpost) {
     $gm = gardena_meldung_lesen();
     if (is_array($gm)) {
@@ -1060,6 +1073,13 @@ $g_lage = gardena_lage();
 if ($g_lage === '') {
     $gfehler[] = gardena_t('ALLG.NICHT_INSTALLIERT');
     $gpost = false;
+}
+
+// Schaubild
+if ($gpost && isset($_POST['action']) && $_POST['action'] === 'schaubild') {
+    list($g_sb_ok, $g_sb_satz) = schaubild_absenden($g_sb, $_POST);
+    if ($g_sb_ok) { $gsaved = $g_sb_satz; } else { $gfehler[] = $g_sb_satz; }
+    $g_tab = 'tab-schaubild';
 }
 
 // Protokoll leeren
@@ -1996,6 +2016,14 @@ LBWeb::lbheader(plugin_kopftitel('Gardena Smart System', __DIR__), 'https://deve
 .sm-pre { background: #f4f4f4; border: 1px solid #ccc; padding: 10px; font-size: 0.85em;
     overflow: auto; margin: 8px 0; }
 .sm-knopfreihe { display: flex; flex-wrap: wrap; gap: 10px; margin: 10px 0 4px; align-items: stretch; }
+.sm-knopfreihe form { margin: 0; display: flex; flex-wrap: wrap; gap: 10px; max-width: 100%; }
+.sm-knopfreihe form > label, .sm-knopfreihe form > input { align-self: center; }
+@media (max-width: 640px) {
+    .sm-wrap .sm-knopfreihe .sm-btn, .sm-wrap a.sm-btn, .sm-wrap button.sm-btn { min-width: 0; max-width: 100%; box-sizing: border-box; white-space: normal; flex-shrink: 1; }
+    .sm-wrap select[data-role], .sm-wrap textarea[data-role], .sm-wrap input[data-role] { max-width: 100%; box-sizing: border-box; }
+    .sm-wrap label { white-space: normal; }
+    .sm-wrap code, .sm-wrap .sm-mono { overflow-wrap: anywhere; }
+}
 /* LoxBerry bringt jQuery Mobile mit. Das formatiert JEDES <button> mit eigenem
    Hintergrund UND eigenen Hover-Regeln. Ohne !important steht weisse Schrift
    auf hellgrauem Grund - und beim Ueberfahren weiss auf weiss. Die
@@ -2070,7 +2098,6 @@ LBWeb::lbheader(plugin_kopftitel('Gardena Smart System', __DIR__), 'https://deve
 .sm-log { background: #1e1e1e; color: #d4d4d4; font-family: ui-monospace, monospace; font-size: 0.82em;
   padding: 12px; border-radius: 8px; max-height: 480px; overflow: auto; white-space: pre-wrap; }
 .sm-h3 { color: #4f7d17; font-size: 1.0em; font-weight: 700; margin: 16px 0 2px; }
-.sm-knopfreihe form { margin: 0; display: flex; }
 /* --- Selbstpruefung: Haekchen, Hinweis, Kreuz --- */
 .sm-ja, .sm-hm, .sm-nein { text-align: center; font-weight: 700; font-size: 1.05em; }
 .sm-ja   { color: #3d7a10; }
@@ -2172,6 +2199,7 @@ $g_kopf_zugang = ((string) $gc['CLIENT_ID'] !== '' && (string) $gc['CLIENT_SECRE
 
 <div class="sm-tabs">
     <a class="sm-tab<?= gaktiv('tab-settings') ?>" data-pane="tab-settings" href="index.php?form=settings"><?= gardena_t('REITER.EINSTELLUNGEN') ?></a>
+    <a class="sm-tab<?= gaktiv('tab-schaubild') ?>" data-pane="tab-schaubild" href="index.php?form=schaubild"><?= gardena_t('SCHAUBILD.REITER') ?></a>
     <a class="sm-tab<?= gaktiv('tab-mqtt') ?>" data-pane="tab-mqtt" href="index.php?form=mqtt"><?= gardena_t('REITER.MQTT') ?></a>
     <a class="sm-tab<?= gaktiv('tab-devices') ?>" data-pane="tab-devices" href="index.php?form=devices"><?= gardena_t('REITER.GERAETE') ?></a>
     <a class="sm-tab<?= gaktiv('tab-loxone') ?>" data-pane="tab-loxone" href="index.php?form=loxone"><?= gardena_t('REITER.LOXONE') ?></a>
@@ -2479,6 +2507,12 @@ if ($g_altwerte) { ?>
     <button data-role="none" class="sm-btn sm-b-aktion" type="submit" name="gardena_zurueck" value="1"><?= gardena_t('EINST.K_ZURUECK') ?></button>
   </form>
 </div>
+</div>
+
+<!-- ================= Reiter: Schaubild ================= -->
+<div class="sm-seite<?= gaktiv('tab-schaubild') ?>" id="tab-schaubild">
+<h2><?= gardena_t('SCHAUBILD.REITER') ?></h2>
+<?= schaubild_reiter_html($g_sb, $g_sb_felder($gformmerkmal)) ?>
 </div>
 
 <!-- ================= Reiter: MQTT (eigener Reiter seit 1.1.6, Hausstandard) ================= -->
@@ -3305,5 +3339,6 @@ foreach (array('gardena_endpunkt.log' => 'LOG.ENDPUNKT', 'cron.err' => 'LOG.CRON
     activate(<?= json_encode($g_tab) ?>);
 })();
 </script>
+<script src="beschriftung.js?v=<?= (int) @filemtime(__DIR__ . '/beschriftung.js') ?>" defer></script>
 <?php
 LBWeb::lbfooter();

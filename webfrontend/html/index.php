@@ -30,6 +30,8 @@
 // Die Bibliotheken liegen seit 1.1.0 in bin/, ausserhalb des
 // Apache-Wurzelverzeichnisses. Diese Datei hier MUSS erreichbar bleiben -
 // sie ist der Endpunkt, den der Miniserver anspricht.
+require_once __DIR__ . '/eingaben.php';
+eingaben_pruefen();
 require_once 'loxberry_system.php';
 require_once 'loxberry_log.php';
 require_once 'loxberry_io.php';
@@ -60,6 +62,7 @@ if (!is_file($gbindir . '/functions.inc.php') || !is_file($gbindir . '/gardena.c
 }
 require_once $gbindir . '/gardena.class.inc.php';
 require_once $gbindir . '/functions.inc.php';
+schaubild_band_http('action', array('cmd', 'device', 'seconds'), array('list'));
 
 /*
  * Nur installiert (oder ausdruecklich mit LBHOMEDIR und LBPPLUGINDIR) wirkt
@@ -182,7 +185,7 @@ if (isset($_POST['action']) && $_POST['action'] === 'ventil') {
         gardena_ventil_ende(403, array('OK' => 0, 'GRUND' => 'KEIN_TOKEN'),
             'abgewiesen: kein Ventil-Token eingerichtet' . $gv_von);
     }
-    if (!gardena_token_ok((string) $g['VENTIL_TOKEN'], $gv['token'])) {
+    if (!schaubild_band_frei(gardena_token_ok((string) $g['VENTIL_TOKEN'], $gv['token']))) {
         gardena_ventil_ende(403, array('OK' => 0, 'GRUND' => 'TOKEN'),
             'abgewiesen: falsches Ventil-Token (' . strlen($gv['token']) . ' Zeichen)' . $gv_von);
     }
@@ -427,7 +430,7 @@ if (!empty($_GET['selftest'])) {
         gardena_ende(403, "SELFTEST;OK=0;ERR=KEIN_TOKEN_EINGERICHTET\n",
             'SELFTEST abgewiesen: kein Token eingerichtet');
     }
-    if (!gardena_token_ok($gsoll, $gist)) {
+    if (!schaubild_band_frei(gardena_token_ok($gsoll, $gist))) {
         gardena_ende(403, "SELFTEST;OK=0;ERR=TOKEN\n",
             'SELFTEST abgewiesen: falsches Token');
     }
@@ -469,7 +472,7 @@ if (!empty($_GET['selftest'])) {
 // Oberflaeche und in den dort angezeigten Adressen ohnehin schon drin.
 if ($action === 'command' || $action === 'refresh' || $action === 'list') {
     $given = $gpar['token'];
-    if (!gardena_token_ok(isset($g['TOKEN']) ? $g['TOKEN'] : '', $given)) {
+    if (!schaubild_band_frei(gardena_token_ok(isset($g['TOKEN']) ? $g['TOKEN'] : '', $given))) {
         if (empty($g['TOKEN'])) {
             gardena_ende(403,
                 "FEHLER: Es ist noch kein Token hinterlegt. Bitte einmal die Plugin-Oberflaeche\n"

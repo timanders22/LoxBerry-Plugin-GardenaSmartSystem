@@ -1,5 +1,6 @@
 <?php
 require_once __DIR__ . '/haus_bereiche.php';     // gemeinsame Bereiche unter haus/ (seit 1.2.37, Regeln/07)
+require_once __DIR__ . '/schaubild.php';
 /**
  * Gardena Smart System - gemeinsame Hilfsfunktionen
  *
@@ -1536,6 +1537,7 @@ function gardena_vorgaben()
         // "Befehle ueber MQTT annehmen" und "Geraete ueber MQTT schalten". Eine eingerichtete Anlage
         // aendert sich durch das Update nicht (gardena_cfg_vervollstaendigen() traegt sie mit 0 nach).
         'BEFEHLE_MQTT_EIN' => '0', 'BEFEHLE_MQTT_STEUERN' => '0',
+        'schaubild_takt' => '10', 'schaubild_steuern' => '0',
     );
 }
 
@@ -3117,7 +3119,8 @@ function gardena_spaete_schluessel()
 {
     return array('VENTIL_SCHNITTSTELLE', 'VENTIL_TOKEN', 'VENTIL_MAX_MIN',
                  'ANSAGE_BEENDET', 'ANSAGE_STOERUNG', 'ANSAGE_BATTERIE',       // seit 1.2.15
-                 'BEFEHLE_MQTT_EIN', 'BEFEHLE_MQTT_STEUERN');                  // seit 1.2.21
+                 'BEFEHLE_MQTT_EIN', 'BEFEHLE_MQTT_STEUERN',                   // seit 1.2.21
+                 'schaubild_takt', 'schaubild_steuern');
 }
 
 /**
@@ -3340,10 +3343,12 @@ function gardena_wert_pruefen($k, $v)
 {
     $ja_nein = array('ENABLED', 'UDP_ENABLED', 'MQTT_ENABLED', 'VENTIL_SCHNITTSTELLE',
                      'ANSAGE_BEENDET', 'ANSAGE_STOERUNG', 'ANSAGE_BATTERIE',
-                     'BEFEHLE_MQTT_EIN', 'BEFEHLE_MQTT_STEUERN');      // seit 1.2.21
+                     'BEFEHLE_MQTT_EIN', 'BEFEHLE_MQTT_STEUERN',       // seit 1.2.21
+                     'schaubild_steuern');
     if (in_array($k, $ja_nein, true)) {
         return ($v === '0' || $v === '1') ? '' : gardena_t('EINST.PRUEF_NUR01');
     }
+    if ($k === 'schaubild_takt') { return schaubild_block_ok(array('takt' => $v)) ? '' : gardena_t('SCHAUBILD.BLOCK_TAKT'); }
     if ($k === 'UDPPORT') {
         return (preg_match('/^[0-9]{1,5}$/', $v) === 1 && (int) $v >= 1 && (int) $v <= 65535)
             ? '' : gardena_t('EINST.PRUEF_PORT');
