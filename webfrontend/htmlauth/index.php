@@ -204,7 +204,7 @@ function gard_hs_autostart()
     if (!is_file($g)) { return null; }
     $j = json_decode((string) @file_get_contents($g), true);
     if (!is_array($j) || !isset($j['Mqtt'])) { return null; }
-    return !empty($j['Mqtt']['Gatewayautostart']);
+    return gesund_autostart(isset($j['Mqtt']['Gatewayautostart']) ? $j['Mqtt']['Gatewayautostart'] : null);
 }
 
 /** $stand: 1 = Haekchen, 0 = Hinweis, -1 = Kreuz */
@@ -458,10 +458,7 @@ function gardena_selbstpruefung($cfg, $cfgdatei, $cachedatei, $cache, $bindir, $
     }
 
     // ---- Was wirklich passiert ist (die Wirkungen) ----
-    // Vier verpasste Durchlaeufe sind 4 x der eingestellte Abstand (1.2.11,
-    // O5). Bis 1.2.10 stand hier fest 1200 s: bei einem Abstand von 60 min war
-    // ein planmaessiger Lauf ein Kreuz (oberflaeche Befund B9).
-    $grenze = 4 * 60 * gardena_intervall($cfg);
+    $grenze = gardena_frist($cfg);
     if ($aus) {
         $z[] = gardena_pruefzeile(0, gardena_t('TEST.F_ERFOLG'), empty($st['letzter_erfolg'])
             ? gardena_t('TEST.A_ERFOLG_AUS_NIE')
@@ -794,8 +791,8 @@ function gardena_selbstpruefung($cfg, $cfgdatei, $cachedatei, $cache, $bindir, $
     }
 
     /* ---- Ist die Konfiguration heil? Jeder Zustand bekommt seinen Satz. ---- */
-    $h_z = gardena_cfg_zustand($cfgdatei);
-    $z[] = gardena_pruefzeile($h_z === 'unlesbar' ? -1 : ($h_z === 'neu' ? 0 : 1),
+    $h_z = gardena_cfg_heilen() === 'geheilt' ? 'geheilt' : gardena_cfg_zustand($cfgdatei);
+    $z[] = gardena_pruefzeile($h_z === 'unlesbar' || $h_z === 'geheilt' ? -1 : ($h_z === 'neu' ? 0 : 1),
         gardena_t('TEST.F_CFG_HEIL'),
         gardena_t('TEST.A_CFG_' . strtoupper($h_z)));
 
@@ -955,6 +952,10 @@ function gardena_eingaben_sammeln($form)
 function gardena_takt_auswahl() { return array('5', '10', '15', '30', '60'); }
 
 $gpost = ($_SERVER['REQUEST_METHOD'] === 'POST');
+
+/* Vor jedem Lesen und Schreiben der Einstellungen. */
+$gheil = gardena_cfg_heilen($gconfigfile);
+$gheil_satz = $gheil === '' ? '' : gardena_t($gheil === 'geheilt' ? 'EINST.ZWEIT_GEHEILT' : 'EINST.ZWEIT_FEHLER');
 
 /* ==================================================================
  * Umleitung nach jedem POST, Ergebnis als Einmalmeldung (1.2.11, O1;
@@ -1956,7 +1957,7 @@ if ($gpost && isset($_POST['gardena_zurueck'])) {
  * Neuladen, das fragt. */
 if (isset($_SERVER['REQUEST_METHOD']) && $_SERVER['REQUEST_METHOD'] === 'POST') {
     $gm_neu = array('saved' => $gsaved, 'fehler' => array_values($gfehler),
-                    'tokenmsg' => $gtokenmsg, 'test' => $gtest, 'hinweis' => $ghinweis);
+                    'tokenmsg' => $gtokenmsg, 'test' => $gtest, 'hinweis' => trim($ghinweis . ' ' . $gheil_satz));
     // X-2 (1.2.13): nur nach einer Beanstandung, nur das eine Formular, nie Geheimnisse.
     if ($gfehler && $gneu_form !== '') {
         $gm_neu['eingaben'] = array('form' => $gneu_form, 'felder' => gardena_eingaben_sammeln($gneu_form),
@@ -2162,6 +2163,9 @@ details > summary { cursor: pointer; font-weight: 600; color: #4f7d17; margin: 8
 <?php if ($gtest !== '') { ?>
 <div class="sm-alert <?= strpos($gtest, 'OK') === 0 ? 'sm-ok'
     : ($gtest === gardena_t('TESTMELD.KEINE_GERAETE') ? 'sm-info' : 'sm-err') ?>"><?= gardena_e($gtest) ?></div>
+<?php } ?>
+<?php if ($gheil_satz !== '') { ?>
+<div class="sm-alert sm-warn"><?= gardena_e($gheil_satz) ?></div>
 <?php } ?>
 <?php if ($ghinweis !== '') { ?>
 <div class="sm-alert sm-warn"><?= gardena_e($ghinweis) ?></div>

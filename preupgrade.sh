@@ -7,6 +7,8 @@
 # [upgrade_daten] upgrade_daten.sh (neben diesem Skript) den ganzen Datenordner.
 UPGD_ORDNER="$3"; UPGD_WURZEL="$5"
 [ -f "$(dirname "$0")/upgrade_daten.sh" ] || { echo "<FAIL> Der Baustein upgrade_daten.sh fehlt neben $(basename "$0") - das Paket ist unvollstaendig, nichts angefasst."; exit 2; }
+# [upgrade_daten] Einstellungen und Dienstmerker festhalten; nach einem abgebrochenen Update zuerst dessen Stand herstellen.
+. "$(dirname "$0")/upgrade_daten.sh" && upgrade_daten_anfang "$UPGD_ORDNER" "$UPGD_WURZEL" "$(dirname "$0")"
 
 ARGV3=$3   # Installationsordner des Plugins
 ARGV5=$5   # Wurzelverzeichnis des LoxBerry
@@ -83,7 +85,7 @@ zs_schluss() {   # Fehlschlag gesammelt: Marke weg, Abbruch vor purge_installati
 # Datei als lesbar - dann verhaelt sich das Skript wie bis 1.2.10.
 # Wortgleich in preupgrade.sh, postinstall.sh und postupgrade.sh.
 cfg_lesbar() {
-    [ -s "$1" ] || return 1
+    [ -s "$1" ] && [ "$(tr -d '\000' < "$1" | wc -c)" -eq "$(wc -c < "$1")" ] || return 1
     php -r '$r = @parse_ini_string(preg_replace("/^[[:blank:]]*#.*$/m", "", (string) @file_get_contents($argv[1])), true, INI_SCANNER_RAW); if (!is_array($r)) { exit(1); } $g = (isset($r["GARDENA"]) && is_array($r["GARDENA"])) ? $r["GARDENA"] : $r; foreach ($g as $v) { if (!is_array($v)) { exit(0); } } exit(1);' -- "$1" 2>/dev/null
     rc=$?
     case $rc in
@@ -281,6 +283,12 @@ NETZ_ZWEIT="$NETZ_BASE/config/plugins/$NETZ_PDIR.backup.gardena.cfg"
 N_TOK=$(ini_feld "$NETZ_CFG/gardena.cfg" TOKEN)
 N_CID=$(ini_feld "$NETZ_CFG/gardena.cfg" CLIENT_ID)
 N_SEC=$(ini_feld "$NETZ_CFG/gardena.cfg" CLIENT_SECRET)
+# Abgeschnitten: $1 ist der blosse Anfang von $2 (wie gardena_cfg_verloren() in bin/functions.inc.php).
+nur_anfang() {
+    [ -s "$1" ] && [ -f "$2" ] || return 1
+    na_g=$(wc -c < "$1" | tr -d ' ')
+    [ "$na_g" -lt "$(wc -c < "$2" | tr -d ' ')" ] && cmp -s -n "$na_g" "$1" "$2"
+}
 ZWEIT_SCHREIBEN=1
 ZWEIT_GRUND=
 if [ ! -f "$NETZ_CFG/gardena.cfg" ]; then
@@ -292,6 +300,9 @@ elif ! cfg_lesbar "$NETZ_CFG/gardena.cfg"; then
     # danach war das Aktionstoken nirgends mehr (installer Befund 4, Fall U3).
     ZWEIT_SCHREIBEN=0
     ZWEIT_GRUND=unlesbar
+elif nur_anfang "$NETZ_CFG/gardena.cfg" "$NETZ_ZWEIT"; then
+    ZWEIT_SCHREIBEN=0
+    ZWEIT_GRUND=abgeschnitten
 elif [ -z "$N_TOK" ] && [ -z "$N_CID" ] && [ -z "$N_SEC" ]; then
     ZWEIT_SCHREIBEN=0
     ZWEIT_GRUND=nichts_wertvolles
@@ -327,6 +338,9 @@ if [ "$ZWEIT_SCHREIBEN" = "1" ]; then
 elif [ "$ZWEIT_GRUND" = "unlesbar" ]; then
     echo "<WARNING> Die gardena.cfg laesst sich nicht lesen (Zerleger des Plugins) - die Zweitschrift"
     echo "<WARNING> der Einstellungen bleibt unveraendert und ist nach dem Update der Rueckweg."
+elif [ "$ZWEIT_GRUND" = "abgeschnitten" ]; then
+    echo "<WARNING> Die gardena.cfg ist abgeschnitten - die Zweitschrift der Einstellungen bleibt"
+    echo "<WARNING> unveraendert und wird nach dem Update eingespielt."
 elif [ "$ZWEIT_GRUND" = "fremdes_token" ]; then
     echo "<INFO> Die Zweitschrift der Einstellungen bleibt unveraendert: sie traegt"
     echo "<INFO> Zugangsdaten und ein anderes Zugriffstoken, die jetzige Datei keine."

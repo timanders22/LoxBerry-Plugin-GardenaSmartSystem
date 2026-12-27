@@ -1,5 +1,15 @@
 # LoxBerry-Plugin: GARDENA smart system
 
+## Neu in 1.2.40
+
+- **Neu – Zustand im Healthcheck des LoxBerry:** Das Plugin meldet dem LoxBerry selbst, ob es arbeitet. Geprüft wird: ob die Einstellungen lesbar und vollständig sind, wie lange der letzte gelungene Abruf bei Husqvarna her ist, ob das Konto Geräte enthält, welche Geräte keine Verbindung zur Cloud haben und welche Batterie fast leer ist. Zu sehen ist das in LoxBerry unter *Healthcheck*.
+- Fehlt in der `general.json` die Angabe, ob das MQTT-Gateway von selbst startet (LoxBerry 3.0), gilt es jetzt wie bei LoxBerry selbst als eingeschaltet. Bisher meldete das Plugin dort zu Unrecht, das Gateway sei aus.
+- Fehlt die Einstellungsdatei oder ist sie leer oder beschädigt, etwa nach einem Stromausfall, holt das Öffnen der Plugin-Seite die Einstellungen aus der Zweitschrift zurück und sagt es. Bis dahin sendet der Abruf nichts und räumt auch nichts im Broker ab. Bisher ersetzte die Seite das Zugriffstoken durch ein neues, wenn die Datei fehlte. Auch eine Aktualisierung überschreibt die Zweitschrift nicht mehr mit einer abgeschnittenen Datei.
+- Bricht eine Aktualisierung ab, liegen danach die mitgelieferten Werkseinstellungen im Konfigurationsordner. Das Plugin erkennt das jetzt und holt die eigenen Einstellungen aus der Zweitschrift zurück. Bisher galten dann die Werkseinstellungen.
+- Ist der gewählte Miniserver im LoxBerry nicht mehr eingetragen, sagt der Healthcheck genau das.
+- Wird eine abgebrochene Aktualisierung wiederholt, etwa nach einem Stromausfall, kommen Einstellungen und Daten auf den Stand davor zurück.
+- Springt die Uhr des LoxBerry während einer Aktualisierung zurück, ruht der Hintergrundlauf trotzdem bis zu ihrem Ende. Bisher konnte er mitten in der Aktualisierung anlaufen.
+
 ## Neu in 1.2.39
 
 - **Reiter Schaubild:** Mäher, Ventile, Steckdosen und Sensoren als Karten mit Zustand, Batterie und Restlaufzeit, dazu die Bodenfeuchte als Ringe. Geschaltet werden kann daraus erst, wenn der Haken dafür gesetzt ist; ab Werk ist er aus.

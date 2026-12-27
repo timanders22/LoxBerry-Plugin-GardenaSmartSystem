@@ -1,6 +1,7 @@
 <?php
 require_once __DIR__ . '/haus_bereiche.php';     // gemeinsame Bereiche unter haus/ (seit 1.2.37, Regeln/07)
 require_once __DIR__ . '/schaubild.php';
+require_once __DIR__ . '/gesund.php';
 /**
  * Gardena Smart System - gemeinsame Hilfsfunktionen
  *
@@ -1292,7 +1293,9 @@ function gardena_status_lesen($cfgdir)
                 // 1 = nach dem Abschalten (MQTT aus oder Plugin aus) abgeraeumt
                 'mqtt_aus_geleert' => 0,
                 // Versuche ohne Rueckfrage beim Broker und der Zeitpunkt des letzten
-                'mqtt_aus_versuche' => 0, 'mqtt_aus_am' => 0);
+                'mqtt_aus_versuche' => 0, 'mqtt_aus_am' => 0,
+                // 1 = angemeldet, aber das Konto hat keine Geraete
+                'konto_leer' => 0);
     return $d;
 }
 
@@ -1798,9 +1801,22 @@ function gardena_cfg_write($cfgfile, $werte, $abschnitt = 'GARDENA', $nur = null
         gardena_log('ERR', 'Sperre auf ' . $cfgfile . ' nicht zu bekommen.');
         return false;
     }
+    if (gardena_cfg_verloren($cfgfile) !== '') {
+        fclose($sperre);
+        gardena_log_gebremst('cfg_verloren', 'ERR', 'gardena.cfg fehlt, ist leer oder beschaedigt und wurde nicht neu geschrieben; '
+            . 'das Oeffnen der Plugin-Seite holt den Stand der Zweitschrift zurueck.');
+        return false;
+    }
 
     $zeilen = is_file($cfgfile) ? @file($cfgfile, FILE_IGNORE_NEW_LINES) : array();
     if (!is_array($zeilen)) { $zeilen = array(); }
+    // Nullbytes nach einem Stromausfall; eine Zeile, die nur daraus bestand, faellt weg.
+    foreach ($zeilen as $i => $zeile) {
+        if (strpos($zeile, "\0") === false) { continue; }
+        $zeilen[$i] = str_replace("\0", '', $zeile);
+        if (trim($zeilen[$i]) === '') { unset($zeilen[$i]); }
+    }
+    $zeilen = array_values($zeilen);
 
     $offen = '';                 // aktueller Abschnitt beim Durchlaufen
     $erledigt = array();         // welche Schluessel schon ersetzt wurden
@@ -1943,6 +1959,8 @@ function gardena_cfg_write($cfgfile, $werte, $abschnitt = 'GARDENA', $nur = null
             if (!$zok) { @unlink($ztmp); }
         }
         if (!$zok) {
+            // Geloeschte Zugangsdaten duerfen aus der alten Zweitschrift nicht wiederkehren.
+            if (gardena_ini_feld($zneu, 'CLIENT_ID') . gardena_ini_feld($zneu, 'CLIENT_SECRET') === '') { @unlink($zweit); }
             gardena_log('ERR', 'Die Zweitschrift ' . $zweit . ' liess sich nicht schreiben - '
                 . 'ein Update koennte die Einstellungen dann nicht wiederherstellen.');
         }
@@ -3190,6 +3208,60 @@ function gardena_cfg_zustand($cfgfile)
         if (!is_array($v)) { return 'heil'; }
     }
     return 'unlesbar';
+}
+
+/**
+ * Pfad der Zweitschrift, wenn sie ein Aktionstoken traegt und die gardena.cfg nicht mehr: sie fehlt, ist leer,
+ * beschaedigt, ohne Token oder abgeschnitten (sie ist der blosse Anfang der Zweitschrift). Sonst ''.
+ */
+function gardena_cfg_verloren($cfgfile)
+{
+    $zweit = dirname(dirname($cfgfile)) . '/' . basename(dirname($cfgfile)) . '.backup.gardena.cfg';
+    clearstatcache();
+    if (basename($cfgfile) !== 'gardena.cfg' || !is_file($zweit)) { return ''; }
+    $lage = gesund_konfig_lage($cfgfile);
+    if ($lage === 3 || gesund_konfig_lage($zweit) !== 1 || gardena_ini_feld(gardena_ini_lesen($zweit), 'TOKEN') === '') { return ''; }
+    if ($lage !== 1 || gardena_cfg_zustand($cfgfile) !== 'heil' || trim((string) gardena_cfg_read($cfgfile)['TOKEN']) === '') { return $zweit; }
+    $ist = (string) @file_get_contents($cfgfile);
+    $soll = (string) @file_get_contents($zweit);
+    return strlen($ist) < strlen($soll) && strncmp($ist, $soll, strlen($ist)) === 0 ? $zweit : '';
+}
+
+/** Laeuft gerade eine Aktualisierung? Dieselbe Marke und Regel wie in cron/cron.05min. */
+function gardena_upgrade_laeuft()
+{
+    $f = isset($GLOBALS['lbpdatadir']) ? rtrim((string) $GLOBALS['lbpdatadir'], '/') . '.upgrade_laeuft' : '';
+    if ($f === '' || !is_file($f)) { return false; }
+    $t = trim((string) @file_get_contents($f));
+    return preg_match('/^\d+$/', $t) === 1 && (int) $t <= time() + 300 && time() - (int) $t < 3600;
+}
+
+/**
+ * Eine verlorene gardena.cfg aus der Zweitschrift zurueckholen, Byte fuer Byte. Nur fuer die Oberflaeche, vor dem ersten
+ * Lesen. Rueckgabe (auch jeder spaetere Aufruf): '', 'geheilt' oder 'fehler'.
+ */
+function gardena_cfg_heilen($cfgfile = null)
+{
+    static $erg = '';
+    if ($cfgfile === null || gardena_lage() === '' || gardena_upgrade_laeuft() || gardena_cfg_verloren($cfgfile) === '') { return $erg; }
+    $erg = 'fehler';
+    $sperre = is_dir(dirname($cfgfile)) ? @fopen($cfgfile . '.lock', 'c') : false;
+    if ($sperre === false || !flock($sperre, LOCK_EX)) { return $erg; }
+    $zweit = gardena_cfg_verloren($cfgfile);
+    if ($zweit === '') { fclose($sperre); return $erg = ''; }
+    $rest = gesund_konfig_lage($cfgfile) !== 0;
+    $tmp = $cfgfile . '.' . getmypid() . '.tmp';
+    $alt = $rest ? (string) @file_get_contents($cfgfile) : '';
+    if ((!$rest || (gardena_nebendatei_schreiben($tmp, $alt, 0600) && @rename($tmp, $cfgfile . '.kaputt')))
+        && gardena_nebendatei_schreiben($tmp, (string) @file_get_contents($zweit), 0600) && @rename($tmp, $cfgfile)) {
+        $erg = 'geheilt';
+        gardena_log('ERR', 'gardena.cfg fehlte oder war leer oder beschaedigt und wurde aus der Zweitschrift zurueckgeholt.'
+            . ($rest ? ' Der vorherige Stand liegt als gardena.cfg.kaputt daneben.' : ''));
+    } else {
+        @unlink($tmp);
+    }
+    fclose($sperre);
+    return $erg;
 }
 
 /**
@@ -4613,74 +4685,16 @@ function gardena_mqtt_hakenliste($cache, $cfg)
 
 /* ---------------- Gateway V2: Selbsttest der Haken (Nachtwelle N6, 1.2.22) ---------------- */
 
-/**
- * Die Abos des MQTT-Gateways V2 aus config/system/subscriptions.json (Subscriptions[].Id je Thema, Noncached):
- * array(Thema => Noncached ja/nein), null = nicht lesbar. Form wie MGiSmart 1.1.28 mg_v2_abos() und Govee 0.9.30
- * gv_mqtt_v2_haken_lage(); die Datei liest gardena_v2_haken_lage().
- */
+/** Die angehakten Themen des MQTT-Gateways V2 (gesund.php): Thema => Noncached, null = nicht lesbar. */
 function gardena_v2_abos($daten)
 {
-    if (!is_array($daten)) {
-        return null;
-    }
-    $liste = array();
-    foreach (array('Subscriptions', 'subscriptions') as $s) {
-        if (isset($daten[$s]) && is_array($daten[$s])) {
-            $liste = $daten[$s];
-            break;
-        }
-    }
-    $abo = array();
-    foreach ($liste as $e) {
-        if (!is_array($e)) {
-            continue;
-        }
-        $id = '';
-        foreach (array('Id', 'id', 'Topic', 'topic') as $k) {
-            if (isset($e[$k]) && is_string($e[$k])) {
-                $id = $e[$k];
-                break;
-            }
-        }
-        if ($id === '') {
-            continue;
-        }
-        $nc = false;
-        foreach (array('Noncached', 'noncached') as $k) {
-            if (isset($e[$k])) {
-                $nc = ($e[$k] === true || in_array(strtolower(trim((string) $e[$k])), array('1', 'true', 'yes', 'on'), true));
-            }
-        }
-        $abo[$id] = $nc;
-    }
-    return $abo;
+    return gesund_abos($daten);
 }
 
-/**
- * Soll gegen Ist, rein (liest nichts): array(1|0, fehlt[], noncached_fehlt[], noncached_zu_viel[], angehakt, soll).
- * Soll je Zeile array('thema' => volles Thema, 'name' => Gateway-Name, 'noncached' => bool). Noncached wird in
- * beide Richtungen verglichen: fehlt es, reicht das Gateway einen gleichen Wert nicht weiter; steht es zu viel, geht
- * jeder Wert erneut an den Miniserver.
- */
+/** Soll gegen Ist (gesund.php): array(1|0, fehlt, noncached_fehlt, noncached_zu_viel, angehakt, soll). */
 function gardena_v2_haken_abgleich(array $soll, array $abo)
 {
-    $fehlt = array();
-    $nc_fehlt = array();
-    $nc_zuviel = array();
-    $da = 0;
-    foreach ($soll as $e) {
-        if (!array_key_exists($e['thema'], $abo)) {
-            $fehlt[] = $e['name'];
-            continue;
-        }
-        $da++;
-        if ($e['noncached'] && !$abo[$e['thema']]) {
-            $nc_fehlt[] = $e['name'];
-        } elseif (!$e['noncached'] && $abo[$e['thema']]) {
-            $nc_zuviel[] = $e['name'];
-        }
-    }
-    return array(($fehlt || $nc_fehlt || $nc_zuviel) ? 0 : 1, $fehlt, $nc_fehlt, $nc_zuviel, $da, count($soll));
+    return gesund_haken_abgleich($soll, $abo);
 }
 
 /**
@@ -4736,6 +4750,90 @@ function gardena_v2_haken_lage($cache, $cfg)
         $txt .= ' ' . sprintf(gardena_t('TEST.V2_NC_ZUVIEL'), implode(', ', $nc_zuviel));
     }
     return array($ok, $txt);
+}
+
+/** Ab diesem Alter gilt der letzte Erfolg als ueberfaellig (Reiter Test und Healthcheck): vier Abstaende, in s. */
+function gardena_frist($cfg) { return 4 * 60 * gardena_intervall($cfg); }
+
+/** Wie gesund_b_alter(), aber nach dem Speichern und nach dem Ende einer Abrufsperre ($seit Sekunden her) zaehlt die Frist neu. */
+function gardena_gesund_alter($was, $alter, $grenze, $warn, $seit)
+{
+    $l = gesund_b_alter($was, $alter, $grenze, $warn);
+    if ($l === null || $seit < 0) { return $l; }
+    $jung = gesund_b_alter($was, $alter < 0 ? $seit : min($alter, $seit), $grenze, $warn);
+    return array($jung === null ? 6 : max($l[0], $jung[0]), $l[1]);
+}
+
+/** Die Fakten fuer den Healthcheck (gesund.php); schreibt nichts, kein Netz. */
+function gardena_gesund_lage()
+{
+    $datei = gardena_konfigdatei();
+    $ordner = dirname($datei);
+    $zweit = gardena_ini_lesen(gardena_sicherung_zweitschrift()[1]);
+    $c = gardena_config();
+    // Bewusst geloeschte Zugangsdaten gehen auch in die Zweitschrift, siehe gardena_cfg_write().
+    $verloren = gardena_cfg_verloren($datei) !== '';
+    $kaputt = $verloren || gardena_cfg_zustand($datei) === 'unlesbar'
+        || (trim((string) $c['CLIENT_ID']) === '' && gardena_ini_feld($zweit, 'CLIENT_ID') !== '');
+    $an = !$kaputt && (string) $c['ENABLED'] === '1';
+    $mqtt = (string) $c['MQTT_ENABLED'] === '1';
+    $udp = (string) $c['UDP_ENABLED'] !== '0';
+    $fehlt = array();
+    foreach (array('CLIENT_ID', 'CLIENT_SECRET') as $k) {
+        if (trim((string) $c[$k]) === '') { $fehlt[] = gardena_t('EINST.' . $k); }
+    }
+    $st = gardena_status_lesen($ordner);
+    $jetzt = time();
+    $alter = $st['letzter_erfolg'] > 0 ? max(0, $jetzt - (int) $st['letzter_erfolg']) : -1;
+    $cache = $an ? gesund_json($ordner . '/devices_cache.json') : null;
+    $b = array($verloren ? array(3, gesund_t('KONFIG_FEHLT')) : gesund_b_konfig($kaputt));
+    if ($kaputt) {
+        $alter = -1;
+    } elseif (!$an) {
+        $b[] = count($fehlt) === 2 ? gesund_b_einrichten() : gesund_b_aus();
+    } elseif ($fehlt) {
+        $b[] = gesund_b_fehlt($fehlt);
+    } elseif (!$mqtt && !$udp) {
+        $b[] = array(6, gardena_t('GESUND.KEIN_WEG'));
+    } else {
+        $general = gesund_json(gardena_lbhome() . '/config/system/general.json');
+        $ms = isset($general['Miniserver'][(string) $c['MINISERVER']]) ? $general['Miniserver'][(string) $c['MINISERVER']] : array();
+        if ($udp && empty($ms['Ipaddress']) && empty($ms['Cloudurl'])) {
+            $b[] = array($mqtt ? 4 : 3, gesund_b_miniserver(false, empty($general['Miniserver']) ? '' : $c['MINISERVER'])[1]);
+        }
+        $frist = gardena_frist($c);
+        $sperre = gardena_sperre_bis($ordner);
+        $seit = gesund_dateialter($datei);
+        if ($st['sperre_bis'] > 0) { $seit = min($seit, max(0, $jetzt - (int) $st['sperre_bis'])); }
+        if ($sperre) { $b[] = array(4, sprintf(gardena_t('GESUND.KONTINGENT'), gesund_dauer($sperre - $jetzt))); }
+        if (!empty($st['konto_leer'])) {
+            $b[] = array(4, gardena_t('ALLG.KEINE_GERAETE'));
+            $b[] = gardena_gesund_alter('LAUF', $jetzt - (int) $st['letzter_lauf'], max(3600, 3 * $frist), $frist, $seit);
+        } else {
+            $b[] = gardena_gesund_alter('ABRUF', $alter, $sperre ? 86400 + $frist : max(3600, 3 * $frist), $sperre ? null : $frist,
+                $sperre ? -1 : $seit);
+        }
+        if (($alter < 0 || $alter > $frist) && preg_match('/^Anmeldung fehlgeschlagen: OAuth2: HTTP 40[013]/', (string) $st['fehler'])) {
+            $b[] = array(4, gardena_t('GESUND.ANMELDUNG'));
+        }
+        $still = array();
+        $leer = array();
+        $n = 0;
+        $aus = gardena_ausgenommen($c);
+        foreach (empty($st['konto_leer']) ? gardena_abbild_geraete($cache) : array() as $g) {
+            list($id, $name, $dev) = $g;
+            if (in_array($name, $aus, true) || in_array($id, $aus, true)) { continue; }
+            $n++;
+            $funk = isset($dev['services']['COMMON']) ? gardena_zahlen_ableiten('COMMON', $dev['services']['COMMON']) : array();
+            if (isset($funk['online']) && $funk['online'] === 0) { $still[] = $name; }
+            if (!isset($dev['services']['MOWER']) && in_array(gardena_ansage_wert($dev, 'COMMON', 'batteryState'), array('LOW', 'REPLACE_NOW'), true)) { $leer[] = $name; }
+        }
+        $stumm = gesund_b_stumm($still);
+        $b[] = $n > 1 && count($still) === $n ? array($stumm[0], gardena_t('GESUND.ALLE_STUMM')) : $stumm;
+        if ($leer) { $b[] = array(6, sprintf(gardena_t('GESUND.BATTERIE'), gesund_aufzaehlung($leer))); }
+    }
+    return array('bereit' => $an, 'befunde' => $b, 'gut' => gesund_gut('ABRUF', $alter), 'mqtt' => $an && $mqtt ? 'udp' : '',
+        'haken' => $an && $mqtt && $cache ? gardena_v2_haken_soll($cache, $c) : null);
 }
 
 /**

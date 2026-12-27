@@ -108,7 +108,7 @@ if ($gsofort) { gardena_sofort_melden('gestartet'); }
 // Oberflaeche anstandslos las und anzeigte - zwei Wahrheiten ueber dieselbe
 // Datei, und im Protokoll stand "nicht lesbar".
 $gcfg = gardena_ini_lesen($lbpconfigdir . '/gardena.cfg');
-if (!is_array($gcfg)) {
+if (!is_array($gcfg) || gardena_cfg_verloren($lbpconfigdir . '/gardena.cfg') !== '') {
     gardena_log('CRIT', 'Konfigurationsdatei nicht lesbar: ' . $lbpconfigdir . '/gardena.cfg');
     // Kein Lebenszeichen: wohin es gehen soll, steht in genau der Datei, die
     // sich nicht lesen laesst. Der Zustand wird trotzdem festgehalten, damit
@@ -218,11 +218,11 @@ if (!$udp_enabled && !$mqtt_enabled) {
  * Wert. In der App sah das aus wie Normalbetrieb.
  */
 $gudp_ziel = $udp_enabled ? $miniserverIP : '';
-function gardena_abbruch($grund)
+function gardena_abbruch($grund, $konto_leer = false)
 {
     global $lbpconfigdir, $mqtt_topic, $gudp_ziel, $udpport, $mqtt_enabled, $sperre;
     gardena_status_schreiben($lbpconfigdir, array(
-        'ok' => 0, 'letzter_lauf' => time(), 'fehler' => $grund));
+        'ok' => 0, 'letzter_lauf' => time(), 'fehler' => $grund, 'konto_leer' => $konto_leer ? 1 : 0));
     $st = gardena_status_lesen($lbpconfigdir);
     list($v, $f) = gardena_lebenszeichen($mqtt_topic, $st, $gudp_ziel, $udpport, $mqtt_enabled);
     if ($f > 0) {
@@ -337,7 +337,7 @@ if (!$locations) {
         if ($gardena->last_http === 429) { gardena_kontingent($gardena); }
         // 1.2.18 (Gardena-k2): ein Konto ohne Geraete ist ein Hinweis, kein Ausfall des Plugins.
         gardena_log($gardena->keine_geraete ? 'INF' : 'CRIT', 'Keine Locations gefunden: ' . $gardena->last_error);
-        gardena_abbruch('Keine Location gefunden: ' . $gardena->last_error);
+        gardena_abbruch('Keine Location gefunden: ' . $gardena->last_error, $gardena->keine_geraete);
     }
 }
 
@@ -733,6 +733,7 @@ $gneuer_stand = array(
     'retained_themen' => array_keys($gretained),
     // Nach einem geglueckten Lauf ist die Ruecknahme aufgehoben.
     'sperre_bis' => 0,
+    'konto_leer' => 0,
     'fehler' => $vollstaendig ? '' :
         ($standort_fehl > 0
             ? ($standort_fehl . ' Standort(e) haben nicht geantwortet.')

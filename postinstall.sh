@@ -141,7 +141,7 @@ ini_feld() {
 # Datei als lesbar - dann verhaelt sich das Skript wie bis 1.2.10.
 # Wortgleich in preupgrade.sh, postinstall.sh und postupgrade.sh.
 cfg_lesbar() {
-    [ -s "$1" ] || return 1
+    [ -s "$1" ] && [ "$(tr -d '\000' < "$1" | wc -c)" -eq "$(wc -c < "$1")" ] || return 1
     php -r '$r = @parse_ini_string(preg_replace("/^[[:blank:]]*#.*$/m", "", (string) @file_get_contents($argv[1])), true, INI_SCANNER_RAW); if (!is_array($r)) { exit(1); } $g = (isset($r["GARDENA"]) && is_array($r["GARDENA"])) ? $r["GARDENA"] : $r; foreach ($g as $v) { if (!is_array($v)) { exit(0); } } exit(1);' -- "$1" 2>/dev/null
     rc=$?
     case $rc in

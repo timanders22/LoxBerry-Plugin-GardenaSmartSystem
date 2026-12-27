@@ -1,6 +1,11 @@
 #!/bin/sh
 # Gardena Smart System - postupgrade (laeuft als Benutzer loxberry)
 
+# [upgrade_daten] Argumente des Installers festhalten und den Baustein laden; am Ende raeumt er den Stand
+# [upgrade_daten] fuer den Abbruchfall ab.
+UPGD_ORDNER="$3"; UPGD_WURZEL="$5"
+[ -f "$(dirname "$0")/upgrade_daten.sh" ] && . "$(dirname "$0")/upgrade_daten.sh"
+
 ARGV1=$1
 ARGV3=$3
 ARGV5=$5
@@ -22,6 +27,13 @@ if [ -z "$BASE" ] || [ ! -d "$BASE" ]; then
     exit 0
 fi
 
+# Abgeschnitten: $1 ist der blosse Anfang von $2 (wie gardena_cfg_verloren() in bin/functions.inc.php).
+nur_anfang() {
+    [ -s "$1" ] && [ -f "$2" ] || return 1
+    na_g=$(wc -c < "$1" | tr -d ' ')
+    [ "$na_g" -lt "$(wc -c < "$2" | tr -d ' ')" ] && cmp -s -n "$na_g" "$1" "$2"
+}
+
 # Ist eine gardena.cfg fuer das PLUGIN lesbar? (1.2.11, I4)
 # Dieselbe Pruefung wie gardena_cfg_zustand() in bin/functions.inc.php:
 # '#'-Zeilen entfernen ([[:blank:]] ist Leerzeichen oder Tabulator, wie dort),
@@ -31,7 +43,7 @@ fi
 # Datei als lesbar - dann verhaelt sich das Skript wie bis 1.2.10.
 # Wortgleich in preupgrade.sh, postinstall.sh und postupgrade.sh.
 cfg_lesbar() {
-    [ -s "$1" ] || return 1
+    [ -s "$1" ] && [ "$(tr -d '\000' < "$1" | wc -c)" -eq "$(wc -c < "$1")" ] || return 1
     php -r '$r = @parse_ini_string(preg_replace("/^[[:blank:]]*#.*$/m", "", (string) @file_get_contents($argv[1])), true, INI_SCANNER_RAW); if (!is_array($r)) { exit(1); } $g = (isset($r["GARDENA"]) && is_array($r["GARDENA"])) ? $r["GARDENA"] : $r; foreach ($g as $v) { if (!is_array($v)) { exit(0); } } exit(1);' -- "$1" 2>/dev/null
     rc=$?
     case $rc in
@@ -127,12 +139,18 @@ if [ -d "$SICHER/config" ] && [ -n "$(ls -A "$SICHER/config" 2>/dev/null)" ]; th
     # Bis 1.2.10 spielte dieser Schritt eine abgeschnittene Datei zurueck und
     # meldete "<OK> Konfiguration zurueckgestellt." (installer Befund 4, U3).
     GA_OHNE_CFG=0
-    if [ -f "$SICHER/config/gardena.cfg" ] && ! cfg_lesbar "$SICHER/config/gardena.cfg" \
-       && cfg_lesbar "$ZIEL/gardena.cfg"; then
-        if mv "$SICHER/config/gardena.cfg" "$SICHER/gardena.cfg.unlesbar" 2>/dev/null; then
-            GA_OHNE_CFG=1
-            echo "<WARNING> Die gesicherte gardena.cfg laesst sich nicht lesen - die jetzige, lesbare bleibt stehen."
+    GA_GRUND=""
+    if [ -f "$SICHER/config/gardena.cfg" ] && cfg_lesbar "$ZIEL/gardena.cfg"; then
+        if ! cfg_lesbar "$SICHER/config/gardena.cfg" || nur_anfang "$SICHER/config/gardena.cfg" "$ZIEL/gardena.cfg"; then
+            GA_GRUND="laesst sich nicht lesen"
+        elif [ -z "$(ini_feld "$SICHER/config/gardena.cfg" TOKEN)$(ini_feld "$SICHER/config/gardena.cfg" CLIENT_ID)" ] \
+             && [ -n "$(ini_feld "$ZIEL/gardena.cfg" TOKEN)" ]; then
+            GA_GRUND="ist die mitgelieferte Vorgabe"
         fi
+    fi
+    if [ -n "$GA_GRUND" ] && mv "$SICHER/config/gardena.cfg" "$SICHER/gardena.cfg.unlesbar" 2>/dev/null; then
+        GA_OHNE_CFG=1
+        echo "<WARNING> Die gesicherte gardena.cfg $GA_GRUND - die jetzige bleibt stehen."
     fi
     if cp -a "$SICHER/config/." "$ZIEL/" 2>/dev/null; then CP_RC=0; else CP_RC=$?; fi
     # 0600 fuer alles, was Zugangsdaten oder Zustand traegt (1.2.11, I5/C8).
@@ -143,7 +161,7 @@ if [ -d "$SICHER/config" ] && [ -n "$(ls -A "$SICHER/config" 2>/dev/null)" ]; th
                   done; } 2>/dev/null || echo "(Sicherung nicht lesbar)")
     if [ "$CP_RC" -eq 0 ] && [ -z "$ABWEICHEND" ]; then
         if [ "$GA_OHNE_CFG" = "1" ]; then
-            echo "<OK> Konfiguration zurueckgestellt - ohne die unlesbare gardena.cfg; die lesbare bleibt stehen."
+            echo "<OK> Konfiguration zurueckgestellt - ohne die gesicherte gardena.cfg; die jetzige bleibt stehen."
         else
             echo "<OK> Konfiguration zurueckgestellt."
         fi
@@ -225,4 +243,6 @@ if [ "$RUECK_OK" = "1" ]; then
 else
     echo "<WARNING> Update abgeschlossen, die Konfiguration aber nicht vollstaendig zurueckgestellt (siehe oben)."
 fi
+# [upgrade_daten] Alles ist zurueckgespielt: den Stand fuer den Abbruchfall abraeumen.
+if command -v upgrade_daten_fertig >/dev/null 2>&1; then upgrade_daten_fertig "$UPGD_ORDNER" "$UPGD_WURZEL"; fi
 exit 0
