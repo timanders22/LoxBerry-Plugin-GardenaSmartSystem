@@ -1265,12 +1265,20 @@ function gardena_status_datei($cfgdir)
     return rtrim((string) $cfgdir, '/') . '/gardena_status.json';
 }
 
+/** Wo der Zustand jetzt steht: im Konfigurationsordner oder, solange der sich nicht beschreiben laesst, im Ersatz. */
+function gardena_status_ort($cfgdir)
+{
+    $f = gardena_status_datei($cfgdir);
+    $ersatz = function_exists('meld_merker_ersatz') ? meld_merker_ersatz($f) : $f;
+    return is_file($ersatz) ? $ersatz : $f;
+}
+
 function gardena_status_lesen($cfgdir)
 {
     // is_file() davor: ohne den Test meldet ein gesetzter Fehlerbehandler
     // (Pruefstand, LoxBerry mit eigenem Handler) eine Warnung fuer einen
     // Pfad, der beim ersten Lauf zu Recht fehlt. Das '@' haelt ihn nicht auf.
-    $sd = gardena_status_datei($cfgdir);
+    $sd = gardena_status_ort($cfgdir);
     $d = is_file($sd) ? json_decode((string) @file_get_contents($sd), true) : null;
     if (!is_array($d)) { $d = array(); }
     $d += array('ok' => 0, 'letzter_erfolg' => 0, 'letzter_lauf' => 0,
@@ -1334,7 +1342,14 @@ function gardena_status_schreiben($cfgdir, $neu, $lauf_beginn = 0)
         }
         $d[$k] = $v;
     }
-    $ok = gardena_json_write(gardena_status_datei($cfgdir), $d, 0600);
+    $f = gardena_status_datei($cfgdir);
+    $js = json_encode($d, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    $wo = $js !== false && function_exists('meld_merker_schreiben') ? meld_merker_schreiben($f, $js, 0600) : '';
+    if ($wo === 'ersatz') {
+        gardena_log_gebremst('status_ersatz', 'ERR', basename($f) . ' laesst sich nicht schreiben - gefuehrt wird so lange '
+            . meld_merker_ersatz($f) . '. Speicherkarte und Rechte pruefen.');
+    }
+    $ok = $wo !== '' || gardena_json_write($f, $d, 0600);
     if ($sperre !== false) { flock($sperre, LOCK_UN); fclose($sperre); }
     return $ok;
 }
@@ -4002,19 +4017,12 @@ function gardena_ansage_warte($fn)
 {
     $d = gardena_ansage_ordner();
     if (!is_dir($d)) { @mkdir($d, 0775, true); }
-    $f = $d . '/ansage_warte.json';
-    $h = @fopen($f, 'c+');
-    if ($h === false) { return null; }
-    if (!flock($h, LOCK_EX)) { fclose($h); return null; }
+    $h = meld_auf($d . '/ansage_warte.json');
+    if ($h === null) { return null; }
     $alt = json_decode((string) stream_get_contents($h), true);
     list($neu, $erg) = call_user_func($fn, is_array($alt) ? $alt : array());
-    rewind($h);
-    ftruncate($h, 0);
-    fwrite($h, (string) json_encode($neu));
-    fflush($h);
-    flock($h, LOCK_UN);
+    meld_fuellen($h, $neu);
     fclose($h);
-    @chmod($f, 0600);
     return $erg;
 }
 
@@ -4110,11 +4118,11 @@ function gardena_ansage_direkt($text, array $e = array(), $tts = null)
  * Der Sender: eigene Sperre, nimmt die Warteliste und spricht nach den Regeln. "aus" und "kein Ziel eingerichtet" hinterlassen keine Zeile;
  * ein gescheitertes Ziel genau eine je Aenderung (ab Werk EIN darf kein Protokoll vollaufen). Text und Token stehen nie im Protokoll.
  */
-function gardena_ansage_senden($jetzt = null)
+function gardena_ansage_senden($jetzt = null, $noch = 20)
 {
     $d = gardena_ansage_ordner();
     if (!is_dir($d)) { @mkdir($d, 0775, true); }
-    $fh = @fopen($d . '/ansage_senden.lock', 'c');
+    $fh = @fopen(meld_ort($d . '/ansage_senden.lock'), 'c');
     if ($fh === false || !flock($fh, LOCK_EX | LOCK_NB)) { return 'laeuft'; }
     $erg = 'nichts';
     $l = gardena_ansage_warte(function ($alt) { return array(array(), $alt); });
@@ -4123,6 +4131,7 @@ function gardena_ansage_senden($jetzt = null)
     foreach (is_array($l) ? $l : array() as $e) {
         if (is_array($e) && isset($e['zeit']) && $jetzt - (int) $e['zeit'] <= GARDENA_ANSAGE_HOECHSTALTER) { $frisch[] = $e; }
     }
+    $frisch = meld_ueberholt($frisch);
     if ($frisch) {
         $conf = gardena_ansage_conf();
         gardena_ansage_token_pflegen($conf);
@@ -4136,12 +4145,14 @@ function gardena_ansage_senden($jetzt = null)
             $lage = $a['r']['stand'] === 1 ? 'gesprochen' : ansage_kurz($a['r']);
             if ($a['r']['stand'] === 1 || (string) @file_get_contents($merk) !== $lage) { gardena_ansage_zeile('Ansage: ' . ansage_regel_kurz($a)); }
             @file_put_contents($merk, $lage);
-        } elseif ($a['regel'] !== 'AUS' && $a['regel'] !== 'KEIN_ZIEL') {
+        } elseif (!in_array($a['regel'], array('AUS', 'KEIN_ZIEL', 'KEIN_TEXT'), true)) {     // KEIN_TEXT: alles war nur fuer SignalBot
             gardena_ansage_zeile('Ansage entfaellt: ' . ansage_regel_kurz($a));
         }
     }
     flock($fh, LOCK_UN);
     fclose($fh);
+    // was waehrend des Sendens dazukam, traf auf die Sperre
+    if ($noch > 0 && gardena_ansage_warte(function ($alt) { return array($alt, count($alt)); })) { gardena_ansage_senden($jetzt, $noch - 1); }
     return $erg;
 }
 
@@ -4282,11 +4293,34 @@ function gardena_ansage_merker_datei()
 function gardena_ansage_merker_lesen()
 {
     $f = gardena_ansage_merker_datei();
-    $m = ($f !== '' && is_file($f)) ? json_decode((string) @file_get_contents($f), true) : null;
+    $m = ($f !== '' && function_exists('meld_merker_lesen')) ? json_decode(meld_merker_lesen($f), true) : null;
     if (!is_array($m)) { $m = array(); }
     $m += array('t' => 0, 'geraete' => array(), 'gesagt' => array(), 'letzte' => array());
     foreach (array('geraete', 'gesagt', 'letzte') as $s) { if (!is_array($m[$s])) { $m[$s] = array(); } }
     return $m;
+}
+
+/** Den Merker schreiben. Rueckgabe wie meld_merker_schreiben(). */
+function gardena_ansage_merker_schreiben(array $m)
+{
+    return meld_merker_schreiben(gardena_ansage_merker_datei(),
+        (string) json_encode($m, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE), 0600);
+}
+
+/** Ausgeschaltet: die Zustaende der Geraete vergessen; wann zuletzt gemeldet wurde, bleibt stehen. */
+function gardena_ansage_vergessen()
+{
+    $m = gardena_ansage_merker_lesen();
+    if (!$m['geraete']) { return; }
+    $m['geraete'] = array();
+    gardena_ansage_merker_schreiben($m);
+}
+
+/** Ist der Haken gesetzt und die Stoerung dieses Geraets seit $seit wirklich angesagt worden? */
+function gardena_ansage_schon($anlass, $id, $seit, $cfg)
+{
+    $anl = gardena_ansage_anlaesse(); $f = $anl['ansage_' . $anlass];
+    return isset($cfg[$f]) && (string) $cfg[$f] === '1' && ansage_gesprochen($anlass . '|' . $id, $seit, gardena_ansage_tts($cfg), gardena_ansage_k());
 }
 
 /** Ein Wert eines Dienstes in Grossbuchstaben, sonst ''. */
@@ -4309,7 +4343,9 @@ function gardena_ansage_wert($dev, $dienst, $attr)
  *             "beendet" Stunden spaeter keine Nachricht mehr.
  *   stoerung  VALVE.state wird ERROR (vorher nicht ERROR oder unbekannt).
  *   batterie  COMMON.batteryState wird LOW oder REPLACE_NOW, nicht am Maeher;
- *             hoechstens einmal je 24 h und Geraet.
+ *             hoechstens einmal je 24 h und Geraet; haelt sie an, danach.
+ * Was in die Sperre von Ansage oder Meldung fiel und anhaelt, wird danach nachgeholt (gardena_meld_nachholen()).
+ * Ausgeschaltetes (alles, ein Anlass, ein Geraet) wird nicht gemerkt.
  * Geraete mit mehreren Ventilen (Entscheidung 10) sagen kein Ventilereignis an:
  * welches Ventil der Wert meint, ist nicht gemessen. Ausgenommene Geraete sagen
  * nichts an. Alle Saetze eines Laufs gehen als EINE Ansage hinaus; ins
@@ -4317,9 +4353,12 @@ function gardena_ansage_wert($dev, $dienst, $attr)
  */
 function gardena_ansage_lauf($cache, $g)
 {
-    if (!function_exists('ansage_sprechen')) { return; }       // beim Laden gemeldet
+    if (!function_exists('ansage_sprechen') || !function_exists('meld_merker_lesen')) { return; }       // beim Laden gemeldet
     $tts = gardena_tts_aus_cfg($g);
-    if (!gardena_ansage_an($tts) && !(function_exists('meld_block') && gardena_meld_aktiv(gardena_ansage_conf()))) { return; }     // 1.2.37: auch fuer die Meldung an SignalBot
+    if (!gardena_ansage_an($tts) && !gardena_meld_aktiv(gardena_ansage_conf())) {     // 1.2.37: auch fuer die Meldung an SignalBot
+        gardena_ansage_vergessen();
+        return;
+    }
     $datei = gardena_ansage_merker_datei();
     if ($datei === '') {
         gardena_log_gebremst('ansage_merker', 'ERR', 'Sprachausgabe: kein Datenordner bekannt - ohne Merker '
@@ -4334,8 +4373,7 @@ function gardena_ansage_lauf($cache, $g)
     $haken = array();
     $ga_mc = gardena_ansage_conf();     // 1.2.37: Ansage (Ausgabeart und Haken) oder Meldung an SignalBot
     foreach (gardena_ansage_anlaesse() as $feld => $schl) {
-        $haken[substr($feld, 7)] = function_exists('meld_block') ? gardena_meld_will(substr($feld, 7), $ga_mc)
-            : (isset($g[$schl]) && (string) $g[$schl] === '1');
+        $haken[substr($feld, 7)] = gardena_meld_will(substr($feld, 7), $ga_mc);
     }
     $saetze = array();
     $zahl = array('beendet' => 0, 'stoerung' => 0, 'batterie' => 0);
@@ -4350,18 +4388,24 @@ function gardena_ansage_lauf($cache, $g)
             if (!is_array($dev)) { continue; }
             $id = (string) $id;
             $name = (isset($dev['name']) && is_scalar($dev['name']) && (string) $dev['name'] !== '') ? (string) $dev['name'] : $id;
-            if (in_array($name, $aus, true) || in_array($id, $aus, true)) { continue; }
+            if (in_array($name, $aus, true) || in_array($id, $aus, true)) { unset($neu['geraete'][$id]); continue; }
             $sprech = trim((string) preg_replace('/[\x00-\x1F\x7F<>]+/', ' ', $name));
             if ($sprech === '' || preg_match('//u', $sprech) !== 1) { $sprech = $id; }
             $mehr = (isset($dev['mehrfach']['VALVE']) && is_numeric($dev['mehrfach']['VALVE']) && (int) $dev['mehrfach']['VALVE'] > 1);
             $akt = gardena_ansage_wert($dev, 'VALVE', 'activity');
-            $stoer = (gardena_ansage_wert($dev, 'VALVE', 'state') === 'ERROR') ? 1 : 0;
             $bs = gardena_ansage_wert($dev, 'COMMON', 'batteryState');
-            $batt = (!isset($dev['services']['MOWER']) && in_array($bs, array('LOW', 'REPLACE_NOW'), true)) ? $bs : '';
             $v = (isset($alt['geraete'][$id]) && is_array($alt['geraete'][$id])) ? $alt['geraete'][$id] : null;
             $v_akt = ($v !== null && isset($v['akt'])) ? (string) $v['akt'] : '';
             $v_stoer = ($v !== null && !empty($v['stoer'])) ? 1 : 0;
             $v_batt = ($v !== null && isset($v['batt'])) ? (string) $v['batt'] : '';
+            // Ein Zustand ohne Aussage (UNAVAILABLE, UNKNOWN, kein Wert) laesst den Stand stehen; ebenso, wenn schon angesagt ist und gerade niemand hoert.
+            $gilt = function ($a, $war) use ($haken, $alt, $id, $ga_mc) {
+                return $haken[$a] || ($war && gardena_ansage_schon($a, $id, isset($alt['gesagt'][$a . '|' . $id]) ? $alt['gesagt'][$a . '|' . $id] : 0, $ga_mc));
+            };
+            $zu = gardena_ansage_wert($dev, 'VALVE', 'state');
+            $stoer = (!$mehr && ($zu === 'ERROR' || ($v_stoer && !in_array($zu, array('OK', 'WARNING'), true))) && $gilt('stoerung', $v_stoer)) ? 1 : 0;
+            if (in_array($bs, array('', 'UNKNOWN'), true)) { $bs = $v_batt; }
+            $batt = (!isset($dev['services']['MOWER']) && in_array($bs, array('LOW', 'REPLACE_NOW'), true) && $gilt('batterie', $v_batt !== '')) ? $bs : '';
             $flanken = array();
             if (!$mehr && $frisch && $akt === 'CLOSED'
                 && in_array($v_akt, array('MANUAL_WATERING', 'SCHEDULED_WATERING'), true)) {
@@ -4382,21 +4426,22 @@ function gardena_ansage_lauf($cache, $g)
                     $flanken['beendet'] = sprintf(gardena_t('ANSAGETEXT.BEENDET'), $sprech);
                 }
             }
-            if (!$mehr && $stoer === 1 && $v_stoer === 0) {
-                $flanken['stoerung'] = sprintf(gardena_t('ANSAGETEXT.STOERUNG'), $sprech);
+            $b_zuletzt = isset($alt['gesagt']['batterie|' . $id]) ? (int) $alt['gesagt']['batterie|' . $id] : 0;
+            if ($batt !== '' && $v_batt === '' && $b_zuletzt > 0 && $jetzt - $b_zuletzt < 86400 && $b_zuletzt <= $jetzt) {
+                $gesperrt++;
+                $batt = '';     // der naechste Lauf prueft wieder
             }
-            if ($batt !== '' && $v_batt === '') {
-                $b_zuletzt = isset($alt['gesagt']['batterie|' . $id]) ? (int) $alt['gesagt']['batterie|' . $id] : 0;
-                if ($b_zuletzt > 0 && $jetzt - $b_zuletzt < 86400 && $b_zuletzt <= $jetzt) {
-                    $gesperrt++;
-                } else {
-                    $flanken['batterie'] = sprintf(gardena_t($batt === 'LOW' ? 'ANSAGETEXT.BATTERIE'
-                                                                             : 'ANSAGETEXT.BATTERIE_LEER'), $sprech);
-                }
+            $wege = array();
+            foreach (array('stoerung' => array($stoer === 1, $v_stoer === 1, 'STOERUNG'),
+                           'batterie' => array($batt !== '', $v_batt !== '', $batt === 'LOW' ? 'BATTERIE' : 'BATTERIE_LEER')) as $anlass => $x) {
+                $stand = !$x[0] ? 0 : ($x[1] ? 1 : 2);
+                $wege[$anlass] = gardena_meld_nachholen($anlass . '|' . $id, $stand, $jetzt);
+                if ($stand === 2 || $wege[$anlass] !== '') { $flanken[$anlass] = sprintf(gardena_t('ANSAGETEXT.' . $x[2]), $sprech); }
             }
             foreach ($flanken as $anlass => $satz) {
                 if (!$haken[$anlass]) { $abgewaehlt++; continue; }
-                $saetze[] = array('schluessel' => $anlass . '|' . $id, 'text' => $satz);     // 1.2.23: je Anlass und Geraet (Sperre, Nachtruhe aus dem Stamm)
+                $saetze[] = array('schluessel' => $anlass . '|' . $id, 'text' => $satz)     // 1.2.23: je Anlass und Geraet (Sperre, Nachtruhe aus dem Stamm)
+                          + (empty($wege[$anlass]) ? array() : array('weg' => $wege[$anlass]));
                 $zahl[$anlass]++;
                 $neu['gesagt'][$anlass . '|' . $id] = $jetzt;
             }
@@ -4413,16 +4458,19 @@ function gardena_ansage_lauf($cache, $g)
         $neu['letzte'] = array('t' => $jetzt, 'stand' => 1,
                                'anlaesse' => implode(',', array_keys(array_filter($zahl))));
     }
-    if (!gardena_json_write($datei, $neu, 0600)) {
+    if (gardena_ansage_merker_schreiben($neu) === '') {
         gardena_log_gebremst('ansage_merker_schreiben', 'ERR', 'Sprachausgabe: der Merker ' . $datei
             . ' liess sich nicht schreiben - dieselben Ereignisse koennen erneut angesagt werden.');
     }
     if ($r !== null) {
         gardena_log('INF', 'Ansage hingelegt (beendet ' . $zahl['beendet'] . ', Stoerung ' . $zahl['stoerung'] . ', Batterie ' . $zahl['batterie'] . ').');
     }
-    if ($abgewaehlt > 0 || $gesperrt > 0) {
-        gardena_log('INF', 'Sprachausgabe: ' . $abgewaehlt . ' Ereignis(se) mit abgewaehltem Haken, ' . $gesperrt
-            . ' Batteriemeldung(en) innerhalb von 24 h - nicht angesagt.');
+    if ($abgewaehlt > 0) {
+        gardena_log('INF', 'Sprachausgabe: ' . $abgewaehlt . ' Ereignis(se) mit abgewaehltem Haken - nicht angesagt.');
+    }
+    if ($gesperrt > 0) {
+        gardena_log_gebremst('ansage_batterie', 'INF', 'Sprachausgabe: ' . $gesperrt . ' Batteriemeldung(en) innerhalb von 24 h - '
+            . 'kommt danach, wenn die Batterie dann noch schwach ist.', 86400);
     }
     if ($von_bewaesserung > 0) {
         gardena_log('INF', 'Sprachausgabe: ' . $von_bewaesserung . ' Bewaesserungsende(n) aus einem Lauf des Plugins '
@@ -4498,13 +4546,17 @@ if (!function_exists('ansage_sprechen')) {
     }
 }
 /* 1.2.37: Statusmeldungen an SignalBot - das gemeinsame Modul meldung.php liegt neben sprachausgabe.php (dieselbe
- * Suchliste). Fehlt es, bleibt alles wie bisher: jede Stelle fragt vorher function_exists('meld_block'). */
+ * Suchliste). Fehlt es, gibt es weder Ansage noch Meldung; alles andere laeuft weiter. */
 if (!function_exists('meld_fassung')) {
     foreach (gardena_ansage_kandidaten() as $gak) {
         $gak = dirname($gak) . '/meldung.php';
         if (is_file($gak)) { require_once $gak; break; }
     }
     unset($gak);
+    if (!function_exists('meld_fassung')) {
+        gardena_log_gebremst('meldung_fehlt', 'ERR', 'Das Modul meldung.php wurde neben sprachausgabe.php nicht gefunden - '
+            . 'es gibt weder Ansage noch Meldung, alles andere laeuft weiter.');
+    }
 }
 
 
@@ -5591,7 +5643,7 @@ function gardena_ansage_anlass_sprache($a, $cfg = null)
     if ($cfg === null) { $cfg = gardena_ansage_conf(); }
     $anl = gardena_ansage_anlaesse(); $f = 'ansage_' . $a;
     return isset($anl[$f]) && is_array($cfg) && isset($cfg[$anl[$f]]) && (string) $cfg[$anl[$f]] === '1'
-        && gardena_ansage_an(gardena_ansage_tts($cfg));
+        && ansage_hoerbar(gardena_ansage_tts($cfg), gardena_ansage_regeln($cfg), gardena_ansage_k());
 }
 
 /** Der wirksame Block 'meldung' fuer den Betrieb (ungueltig gespeichert gilt als aus und wird im Formular genannt). */
@@ -5627,6 +5679,19 @@ function gardena_meld_will($a, $cfg = null)
 function gardena_meld_k()
 {
     return gardena_ansage_k();
+}
+
+/** Fiel eine Stoerung in die Sperre und haelt sie an: die Wege, auf denen sie jetzt noch einmal zu legen ist (meld_nachholen()). */
+function gardena_meld_nachholen($s, $stand, $jetzt)
+{
+    if (!function_exists('meld_nachholen')) { return ''; }
+    $d = gardena_ansage_ordner();
+    return meld_nachholen($s, $stand, $jetzt, $d, function () use ($d, $s) {
+        $c = gardena_ansage_conf();
+        $a = strtok($s, '|');
+        return array('block' => gardena_meld_block($c), 'm' => gardena_meld_block($c)['sperre_min'], 'a' => gardena_ansage_regeln($c)['sperre_min'], 'ordner' => $d,
+            'ansage' => gardena_ansage_anlass_sprache($a, $c));
+    });
 }
 
 /** Fuer die Ansage nur Eintraege, deren Ansage-Haken gesetzt ist; ein Eintrag ohne bekannten Anlass bleibt wie bisher. */

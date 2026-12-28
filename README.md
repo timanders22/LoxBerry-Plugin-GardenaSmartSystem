@@ -1,5 +1,16 @@
 # LoxBerry-Plugin: GARDENA smart system
 
+## Neu in 1.2.41
+
+- **Ansagen und SignalBot:** Steht dieselbe Meldung mehrfach in der Warteliste, geht sie nur einmal hinaus. Was während einer laufenden Ansage dazukommt, geht gleich danach hinaus und bleibt nicht liegen. Tritt dieselbe Störung nach einer Entwarnung bald wieder ein und hält an, kommt die zweite Meldung, sobald die eingestellte Sperre („Dieselbe Meldung frühestens wieder nach“) vorbei ist; bisher blieb sie aus. Wer die Ansage ausschaltet, während eine Meldung noch auf das Ende der Sperre wartet, bekommt sie über SignalBot, sofern das eingeschaltet ist.
+- **Behoben – schwache Batterie verschwiegen:** Eine schwache Batterie wird je Gerät höchstens einmal in 24 Stunden gemeldet. Wurde sie innerhalb dieser Zeit noch einmal schwach, blieb die Meldung bisher ganz aus. Jetzt kommt sie nach Ablauf der 24 Stunden, wenn die Batterie dann noch schwach ist.
+- **Behoben – Störung nach dem Wiedereinschalten verschwiegen:** Waren Ansage und Meldung, ein einzelner Anlass oder das ganze Plugin eine Zeit lang ausgeschaltet, kam eine Störung, die beim Einschalten bestand, bisher nicht, wenn vor dem Ausschalten schon eine gemeldet war. Jetzt kommt sie einmal.
+- **Behoben – dieselbe Störung jede Stunde gemeldet:** Ließ sich der Datenordner nicht beschreiben, etwa weil die Speicherkarte voll war, kam dieselbe Ventilstörung nach jeder Sperre von vorn. Jetzt kommt sie einmal.
+- **Behoben – Störung zweimal gemeldet:** Lieferte Gardena für ein gestörtes Ventil zwischendurch keinen Zustand (`UNAVAILABLE`), galt die Störung als vorbei und wurde danach noch einmal gemeldet. Jetzt bleibt sie gemerkt, bis wieder ein gültiger Zustand kommt.
+- **Zurückgestellte Uhr:** War ein größerer Abstand als fünf Minuten eingestellt und wurde die Uhr des LoxBerry zurückgestellt, ruhte der Abruf, bis die alte Uhrzeit wieder erreicht war. Jetzt läuft er weiter.
+- **Volle oder gesperrte Speicherkarte:** Ließ sich der Konfigurationsordner nicht beschreiben, fragte das Plugin die Gardena-Cloud bei jedem Lauf ab statt im eingestellten Abstand, und der Healthcheck meldete einen veralteten Abruf. Jetzt bleibt der Abstand erhalten, und der Healthcheck nennt den Ordner als Grund.
+- **SignalBot ohne Broker:** Ist der MQTT-Broker gerade nicht erreichbar, holt das Plugin die Meldung nach, sobald er wieder da ist. Bisher ging sie verloren.
+
 ## Neu in 1.2.40
 
 - **Neu – Zustand im Healthcheck des LoxBerry:** Das Plugin meldet dem LoxBerry selbst, ob es arbeitet. Geprüft wird: ob die Einstellungen lesbar und vollständig sind, wie lange der letzte gelungene Abruf bei Husqvarna her ist, ob das Konto Geräte enthält, welche Geräte keine Verbindung zur Cloud haben und welche Batterie fast leer ist. Zu sehen ist das in LoxBerry unter *Healthcheck*.

@@ -156,6 +156,7 @@ if ((string) $g['ENABLED'] !== '1' || (string) $g['MQTT_ENABLED'] !== '1') {
 if (empty($g['ENABLED']) || $g['ENABLED'] == '0') {
     // Gebremst: bei ausgeschaltetem Plugin stuende die Zeile sonst 288-mal am Tag da.
     gardena_log_gebremst('aus', 'INF', 'Plugin ist ausgeschaltet (ENABLED=0) - es wird nichts abgerufen und nichts gesendet.');
+    gardena_ansage_vergessen();
     exit(0);
 }
 
@@ -265,7 +266,7 @@ if (!empty($gstand['sperre_bis']) && $gjetzt < (int) $gstand['sperre_bis']) {
     exit(0);
 }
 $gtakt = gardena_intervall($g);
-if (!$gsofort && $gtakt > 5 && !empty($gstand['letzter_lauf'])) {
+if (!$gsofort && $gtakt > 5 && !empty($gstand['letzter_lauf']) && (int) $gstand['letzter_lauf'] <= $gjetzt) {
     // 30 Sekunden Nachsicht: der Cron startet nicht auf die Sekunde genau,
     // und ohne sie wuerde bei einem eingestellten Takt von 10 Minuten jeder
     // zweite Lauf knapp verfehlt und erst nach 15 Minuten ausgefuehrt.
